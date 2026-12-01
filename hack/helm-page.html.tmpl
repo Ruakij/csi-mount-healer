@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>$name Helm repository</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: light dark; --bg: #fff; --fg: #1f2328; --code-bg: #f4f4f4; --line: #ddd; --link: #0969da; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0d1117; --fg: #e6edf3; --code-bg: #161b22; --line: #30363d; --link: #58a6ff; }
+  }
+  body { background: var(--bg); color: var(--fg); font-family: system-ui, sans-serif; max-width: 46rem; margin: 4rem auto; padding: 0 1rem; line-height: 1.6; }
+  a { color: var(--link); }
+  h1 { margin: 0 0 1rem; }
+  h1 img { display: block; height: 4rem; width: auto; }
+  pre { background: var(--code-bg); padding: 1rem; overflow-x: auto; border-radius: 6px; }
+  code { font-family: ui-monospace, monospace; }
+  table { border-collapse: collapse; width: 100%; }
+  td code { overflow-wrap: anywhere; }
+  th, td { text-align: left; padding: .35rem .75rem .35rem 0; border-bottom: 1px solid var(--line); }
+</style>
+</head>
+<body>
+$header
+<p>Helm chart repository for <a href="$home">$name</a>. $description</p>
+
+<pre><code>helm repo add $name $repo_url
+helm repo update
+helm install $name $name/$name -n kube-system</code></pre>
+
+<p>Charts are also published as OCI artifacts at
+<code>oci://ghcr.io/$owner/charts/$name</code>, which is where prereleases go.
+The index here lists stable releases only.</p>
+
+<h2>Releases</h2>
+<table>
+<tr><th>Chart</th><th>Image</th><th>Released</th></tr>
+$rows
+</table>
+
+<p>See the <a href="$home#readme">README</a> for configuration and what happens to a pod when its mount dies.</p>
+</body>
+</html>
