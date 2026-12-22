@@ -35,7 +35,7 @@ func main() {
 	flag.StringVar(&cfg.KubeletRoot, "kubelet-root", "/var/lib/kubelet", "path to the kubelet directory, mounted at the same path as on the node")
 	flag.DurationVar(&cfg.Interval, "interval", time.Minute, "time between two checks of every mount")
 	flag.IntVar(&cfg.Strikes, "strikes", 3, "checks in a row a mount has to fail before it is healed")
-	flag.DurationVar(&cfg.StatTimeout, "stat-timeout", 30*time.Second, "how long a stat may take before the mount counts as hung")
+	flag.DurationVar(&cfg.StatTimeout, "stat-timeout", 30*time.Second, "how long a stat may take before the mount counts as hung; must exceed the longest stall of the backend, as too low a value remounts working volumes and restarts containers")
 	_ = cfg.Tiers.Set("live,restart,delete")
 	flag.Var(&cfg.Tiers, "tiers", "comma-separated heal tiers to use, least disruptive first whatever the order: live, restart, delete; empty only reports")
 	flag.DurationVar(&cfg.LiveTimeout, "live-timeout", time.Minute, "how long a container swapped by the live tier may hold handles on the dead mount before it is escalated to the next tier; 0 disables the escalation")

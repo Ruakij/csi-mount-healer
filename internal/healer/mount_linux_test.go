@@ -4,12 +4,16 @@ package healer
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -87,6 +91,79 @@ func TestStat(t *testing.T) {
 	}
 	if err := detach(filepath.Join(root, "missing")); err != nil {
 		t.Errorf("detach of a missing path: %v", err)
+	}
+}
+
+// mountFUSE mounts a FUSE filesystem that answers for its root, with attributes
+// that stay valid for an hour, and never answers a lookup. The returned function
+// ends the server, which leaves the mount dead.
+func mountFUSE(t *testing.T, path string) (kill func()) {
+	t.Helper()
+	if err := os.MkdirAll(path, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := unix.Open("/dev/fuse", unix.O_RDWR|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mount("test", path, "fuse", 0, fmt.Sprintf("fd=%d,rootmode=40000,user_id=0,group_id=0", fd)); err != nil {
+		t.Fatal(err)
+	}
+	var stop atomic.Bool
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// Closing the device aborts the connection, with its pending requests.
+		defer unix.Close(fd)
+		le, buf := binary.LittleEndian, make([]byte, 1<<20)
+		for !stop.Load() {
+			if n, _ := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 20); n <= 0 {
+				continue
+			}
+			// struct fuse_in_header: the opcode at 4, the request ID at 8.
+			if n, err := unix.Read(fd, buf); err != nil || n < 40 {
+				continue
+			}
+			var body []byte
+			errno := int32(0)
+			switch le.Uint32(buf[4:]) {
+			case 1, 2, 36, 42: // LOOKUP hangs, FORGET and INTERRUPT have no reply
+				continue
+			case 26: // INIT
+				body = make([]byte, 64)
+				le.PutUint32(body[0:], 7)
+				le.PutUint32(body[4:], 31)
+				le.PutUint32(body[20:], 4096) // max_write
+			case 3: // GETATTR
+				body = make([]byte, 104)
+				le.PutUint64(body[0:], 3600) // attr_valid
+				le.PutUint64(body[16:], 1)   // inode
+				le.PutUint32(body[76:], unix.S_IFDIR|0o755)
+				le.PutUint32(body[80:], 2) // nlink
+			default:
+				errno = -int32(unix.ENOSYS)
+			}
+			out := make([]byte, 16, 16+len(body))
+			le.PutUint32(out[0:], uint32(16+len(body)))
+			le.PutUint32(out[4:], uint32(errno))
+			copy(out[8:], buf[8:16])
+			_, _ = unix.Write(fd, append(out, body...))
+		}
+	}()
+	kill = sync.OnceFunc(func() { stop.Store(true); <-done })
+	t.Cleanup(func() { kill(); _ = detach(path) })
+	return kill
+}
+
+func TestStatDeadWithCachedAttributes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "m")
+	kill := mountFUSE(t, path)
+	if !mustStat(t, path) {
+		t.Fatal("FUSE mount not reported as mounted")
+	}
+	kill()
+	if mounted, err := stat(path); !errors.Is(err, unix.ENOTCONN) {
+		t.Errorf("stat of the dead mount = %v, %v; want ENOTCONN", mounted, err)
 	}
 }
 

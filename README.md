@@ -253,7 +253,7 @@ the pods when `config.metrics-addr` is set; any pod scrape config (annotations,
 | `-kubelet-root` | `KUBELET_ROOT` | `/var/lib/kubelet` | kubelet directory, mounted at the same path as on the node |
 | `-interval` | `INTERVAL` | `1m` | time between two checks of every mount |
 | `-strikes` | `STRIKES` | `3` | failed checks in a row before a mount is healed |
-| `-stat-timeout` | `STAT_TIMEOUT` | `30s` | how long a `stat` may take before the mount counts as hung |
+| `-stat-timeout` | `STAT_TIMEOUT` | `30s` | how long a `stat` may take before the mount counts as hung. It must exceed the longest stall of the backend: too low a value remounts working volumes and restarts containers |
 | `-tiers` | `TIERS` | `live,restart,delete` | [heal tiers](#heal-tiers) to use; empty only reports |
 | `-live-timeout` | `LIVE_TIMEOUT` | `1m` | how long a swapped container may hold the dead mount before it is escalated; `0` disables that |
 | `-remount-attempts` | `REMOUNT_ATTEMPTS` | `3` | heals in a row that may fail on a reachable driver before the volume is [escalated](#heal-tiers); `0` never escalates |
@@ -286,6 +286,8 @@ which have no environment variables.
 2. Each mount is checked with `statx` in a goroutine with a timeout; a stat that
    hangs is not repeated until it returns. `STATX_ATTR_MOUNT_ROOT` tells whether
    the path is still mounted, bind mounts from the same filesystem included.
+   `AT_STATX_FORCE_SYNC` makes every check ask the filesystem, so cached
+   attributes do not hide a FUSE mount whose server is gone.
    `/proc/self/mountinfo` tells where a mount was bound from, which shows a
    publish of the bare `.../globalmount` staging directory. With
    `-check-containers`, the copy of each healthy volume in every running container

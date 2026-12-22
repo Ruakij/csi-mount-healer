@@ -23,9 +23,12 @@ func stat(path string) (mountRoot bool, err error) {
 	return statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW)
 }
 
+// statx always asks the filesystem, as a dead FUSE mount answers from its cached
+// attributes otherwise.
+
 func statx(dirfd int, path string, flags int) (mountRoot bool, err error) {
 	var st unix.Statx_t
-	if err := unix.Statx(dirfd, path, flags, unix.STATX_BASIC_STATS, &st); err != nil {
+	if err := unix.Statx(dirfd, path, flags|unix.AT_STATX_FORCE_SYNC, unix.STATX_BASIC_STATS, &st); err != nil {
 		return false, err
 	}
 	if st.Attributes_mask&unix.STATX_ATTR_MOUNT_ROOT == 0 {
