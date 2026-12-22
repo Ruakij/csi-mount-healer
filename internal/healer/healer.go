@@ -553,6 +553,11 @@ func (h *Healer) scan(ctx context.Context) (recheck bool) {
 		seen[v.target] = true
 		mounted, err := h.prober.probe(v.target)
 		reason := deadReason(pod, mounted, err)
+		// With the guards off, nothing makes a target again that the driver removed
+		// after a failed remount.
+		if errors.Is(err, fs.ErrNotExist) && active(pod) && h.tornDown(v.target) {
+			reason = "missing after a failed remount"
+		}
 		if reason == "" && mounted && binds[v.target] && active(pod) {
 			reason = "bound to its bare staging directory on the node disk, the staging mount is gone"
 		}
@@ -635,6 +640,14 @@ func (h *Healer) scan(ctx context.Context) (recheck bool) {
 		}
 	}
 	return recheck
+}
+
+// tornDown reports whether a remount tore target down and could not mount it
+// again.
+func (h *Healer) tornDown(target string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.unmounted[target]
 }
 
 // deadReason says why a mount counts as dead, or "" when it does not.

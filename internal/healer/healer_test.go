@@ -332,6 +332,20 @@ func TestScanStopsAtShutdown(t *testing.T) {
 	}
 }
 
+// A target that is missing after a failed remount is healed again, which without
+// that mark counts as not published.
+func TestScanTargetRemovedAfterFailedRemount(t *testing.T) {
+	for _, torn := range []bool{false, true} {
+		h, _, v := deadHealer(t, ownedPod(), Config{})
+		h.prober.stat = func(string) (bool, error) { return false, fs.ErrNotExist }
+		h.unmounted[v.target] = torn
+		h.scan(context.Background())
+		if healed := h.metrics.remountFailed.Load() == 1; healed != torn {
+			t.Errorf("torn down %v: remounted %v", torn, healed)
+		}
+	}
+}
+
 func TestEveryRechecks(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
