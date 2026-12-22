@@ -162,6 +162,32 @@ func TestSweepUnmountedTargets(t *testing.T) {
 
 // A sweep that cannot read the mount table leaves a running pod guard as it is,
 // and counts a target it guarded once.
+// A pod update handled during the shutdown sets no guard, which would outlive the
+// healer as the guards are released by then.
+func TestSweepAfterShutdown(t *testing.T) {
+	root := t.TempDir()
+	pod := runningPod()
+	h, err := New(Config{NodeName: "n", KubeletRoot: root, Strikes: 1, Guard: GuardAlways})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "pods", string(pod.UID), "volumes", "kubernetes.io~csi", "pv-1", "mount"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	h.changeGuard = func(path string, on bool) (bool, error) {
+		t.Errorf("guard of %s set to %v", path, on)
+		return false, nil
+	}
+	h.mountPoints = func() (map[string]bool, error) { return map[string]bool{}, nil }
+	h.pods = cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{uidIndex: indexByUID})
+	if err := h.pods.Add(pod); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	h.sweep(ctx, "*")
+}
+
 func TestSweepKeepsGuardWithoutMountTable(t *testing.T) {
 	root := t.TempDir()
 	h, err := New(Config{NodeName: "n", KubeletRoot: root, Strikes: 1, Guard: GuardRemount})

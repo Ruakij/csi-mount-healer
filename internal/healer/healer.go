@@ -378,6 +378,11 @@ func (h *Healer) selected(pod *corev1.Pod, v volume) bool {
 func (h *Healer) sweep(ctx context.Context, podUID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	// Run releases the guards once ctx is done, which a sweep of a pod update that
+	// arrives then must not undo.
+	if ctx.Err() != nil {
+		return
+	}
 	var points map[string]bool
 	if h.cfg.Guard != GuardOff {
 		var err error
