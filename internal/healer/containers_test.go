@@ -213,6 +213,21 @@ func (c *copiesTest) healthy(vols ...volume) map[*corev1.Pod][]volume {
 	return map[*corev1.Pod][]volume{c.pod: vols}
 }
 
+// A shutdown stops the probes in the containers as well.
+func TestContainerChecksStopAtShutdown(t *testing.T) {
+	c := newCopiesTest(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	probe := c.h.prober.statIn
+	c.h.prober.statIn = func(pid int, path string) (bool, error) {
+		cancel()
+		return probe(pid, path)
+	}
+	c.h.scan(ctx)
+	if len(c.probed) != 1 {
+		t.Errorf("probes in containers = %v, want the one under way only", c.probed)
+	}
+}
+
 // copyStates says for each copy found, as "<container>/<pod volume>", whether it
 // is "dead", "ok" or "unknown".
 func copyStates(checks []copyCheck) map[string]string {

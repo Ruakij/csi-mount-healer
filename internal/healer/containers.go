@@ -105,7 +105,7 @@ func (h *Healer) containerCopies(ctx context.Context, healthy map[*corev1.Pod][]
 				checks = append(checks, unknownIn(pod, c, id, named)...)
 				continue
 			}
-			checks = append(checks, h.containerChecks(pod, c, id, pid, named, down)...)
+			checks = append(checks, h.containerChecks(ctx, pod, c, id, pid, named, down)...)
 		}
 	}
 	return checks
@@ -139,7 +139,7 @@ func unknownIn(pod *corev1.Pod, c corev1.Container, id string, named map[string]
 // dentry, so the mounts go in path order and none below a dead or hung one is
 // probed, nor any below one of the volumes in down, whose publish path is not
 // healthy. The heal of that mount takes the ones below along.
-func (h *Healer) containerChecks(pod *corev1.Pod, c corev1.Container, id string, pid int, named, down map[string]volume) []copyCheck {
+func (h *Healer) containerChecks(ctx context.Context, pod *corev1.Pod, c corev1.Container, id string, pid int, named, down map[string]volume) []copyCheck {
 	mounts := slices.Clone(c.VolumeMounts)
 	slices.SortStableFunc(mounts, func(a, b corev1.VolumeMount) int {
 		return strings.Compare(path.Clean(a.MountPath), path.Clean(b.MountPath))
@@ -157,6 +157,9 @@ func (h *Healer) containerChecks(pod *corev1.Pod, c corev1.Container, id string,
 		}
 		if _, ok := named[m.Name]; !ok {
 			continue
+		}
+		if ctx.Err() != nil {
+			break
 		}
 		mounted, err := h.prober.probeIn(pid, p)
 		if errors.Is(err, errNoRoot) {

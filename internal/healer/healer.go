@@ -540,6 +540,11 @@ func (h *Healer) scan(ctx context.Context) (recheck bool) {
 			// well needs its dead mount healed, so the unmount can complete.
 			continue
 		}
+		// A probe of a hung mount takes the stat timeout, and the guards wait for
+		// the scan to be released at shutdown.
+		if ctx.Err() != nil {
+			return false
+		}
 		seen[v.target] = true
 		mounted, err := h.prober.probe(v.target)
 		reason := deadReason(pod, mounted, err)
@@ -591,6 +596,10 @@ func (h *Healer) scan(ctx context.Context) (recheck bool) {
 		}
 		maps.DeleteFunc(h.volumeNames, func(target, _ string) bool { return !seen[target] })
 	}
+	// The checks are incomplete when the shutdown cut them short.
+	if ctx.Err() != nil {
+		return false
+	}
 	for key := range h.strikes {
 		if !seen[key] {
 			delete(h.strikes, key)
@@ -600,6 +609,9 @@ func (h *Healer) scan(ctx context.Context) (recheck bool) {
 	// pod not due, so only a healthy pod starts its count anew.
 	maps.DeleteFunc(h.failed, func(uid types.UID, _ int) bool { return !broken[uid] })
 	for uid, d := range due {
+		if ctx.Err() != nil {
+			break
+		}
 		healed := true
 		if pod := h.pod(uid); pod != nil {
 			healed = h.heal(ctx, pod, d)

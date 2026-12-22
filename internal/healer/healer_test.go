@@ -312,6 +312,26 @@ func TestScanFinishedPods(t *testing.T) {
 	}
 }
 
+// A scan cut short by the shutdown probes no further mount, so the guards are
+// released in time.
+func TestScanStopsAtShutdown(t *testing.T) {
+	h, _, v := deadHealer(t, ownedPod(), Config{})
+	if err := os.MkdirAll(filepath.Join(filepath.Dir(filepath.Dir(v.target)), "pv-2", "mount"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	probes := 0
+	h.prober.stat = func(string) (bool, error) {
+		probes++
+		cancel()
+		return false, syscall.ENOTCONN
+	}
+	h.scan(ctx)
+	if probes != 1 {
+		t.Errorf("%d probes after the shutdown began, want the one under way only", probes)
+	}
+}
+
 func TestEveryRechecks(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

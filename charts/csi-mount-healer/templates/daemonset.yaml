@@ -33,6 +33,9 @@ spec:
       # The live tier and check-containers find container processes by the pids
       # the CRI reports, and reach their mount namespaces and roots through /proc.
       hostPID: true
+      # A stat of a hung mount takes -stat-timeout, 30s by default, before the
+      # guards can be released.
+      terminationGracePeriodSeconds: 60
       {{- with .Values.priorityClassName }}
       priorityClassName: {{ . }}
       {{- end }}
