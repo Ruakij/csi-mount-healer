@@ -692,11 +692,12 @@ func (h *Healer) heal(ctx context.Context, pod *corev1.Pod, d *podDue) bool {
 			podVolumes, remountErr = h.remountAll(ctx, pod, d.dead)
 			if remountErr != nil {
 				retry, remountErr = h.remountFailed(pod, remountErr)
-			} else {
-				for name, vols := range mountedBy(pod, podVolumes) {
-					for podVolume, target := range vols {
-						dead.add(name, podVolume, target)
-					}
+			}
+			// Volumes remounted before another one failed count as well: the next check
+			// finds their publish paths healthy.
+			for name, vols := range mountedBy(pod, podVolumes) {
+				for podVolume, target := range vols {
+					dead.add(name, podVolume, target)
 				}
 			}
 		}
@@ -776,12 +777,14 @@ func (h *Healer) remountFailed(pod *corev1.Pod, err error) (bool, error) {
 	return true, nil
 }
 
+// remountAll returns the target of each remounted volume by the name of its pod
+// volume, up to the first one that fails.
 func (h *Healer) remountAll(ctx context.Context, pod *corev1.Pod, vols []volume) (map[string]string, error) {
 	podVolumes := map[string]string{}
 	for _, v := range vols {
 		name, err := h.remount(ctx, pod, v)
 		if err != nil {
-			return nil, fmt.Errorf("remounting %s: %w", filepath.Base(v.dir), err)
+			return podVolumes, fmt.Errorf("remounting %s: %w", filepath.Base(v.dir), err)
 		}
 		klog.Infof("pod %s/%s: remounted volume %s", pod.Namespace, pod.Name, name)
 		h.events.Eventf(pod, corev1.EventTypeNormal, "Remounted", "Remounted volume %s through its CSI driver", name)

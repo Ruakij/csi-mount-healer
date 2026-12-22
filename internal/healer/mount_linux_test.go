@@ -25,6 +25,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/tools/record"
+	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 	registerapi "k8s.io/kubelet/pkg/apis/pluginregistration/v1"
 )
 
@@ -380,6 +382,31 @@ func TestRemount(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(p, "x"), nil, 0o644); err != nil {
 			t.Errorf("write underneath %s after the pod stopped: %v", p, err)
 		}
+	}
+}
+
+// A container is healed for the volume remounted before another one failed,
+// whose dead mount it still holds.
+func TestHealPartialRemount(t *testing.T) {
+	r := newRemountTest(t, GuardOff)
+	r.h.cfg.GuardStage = false
+	r.pod.Status = runningPod().Status
+	r.pod.Spec.Containers = []corev1.Container{{Name: "app", VolumeMounts: []corev1.VolumeMount{{Name: "data", MountPath: "/data"}}}}
+	cri := &fakeCRI{}
+	cri.containers = []*runtimeapi.Container{cri.container("app-1", string(r.pod.UID), "app")}
+	r.h.cfg.CRIEndpoint = serveCRI(t, cri)
+	if err := r.h.cfg.Tiers.Set("restart"); err != nil {
+		t.Fatal(err)
+	}
+	r.h.events = record.NewFakeRecorder(100)
+	bad := volume{podUID: r.pod.UID, dir: filepath.Join(filepath.Dir(r.v.dir), "bad")}
+	bad.target = filepath.Join(bad.dir, "mount")
+
+	if r.h.heal(context.Background(), r.pod, &podDue{dead: []volume{r.v, bad}, containers: containerVolumes{}}) {
+		t.Error("healed though a remount failed")
+	}
+	if want := []string{"app-1"}; !slices.Equal(cri.stopped, want) {
+		t.Errorf("stopped containers %v, want %v", cri.stopped, want)
 	}
 }
 
