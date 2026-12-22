@@ -25,7 +25,7 @@ func mountPoints() (map[string]bool, error) { return nil, errUnsupported }
 
 func DropPrivileges() error { return errUnsupported }
 
-func swapMounts(int, []liveMount, map[string]liveMount, string) (uint64, map[uint64]bool, error) {
+func swapMounts(*prober, int, []liveMount, map[string]liveMount, string) (uint64, map[uint64]bool, error) {
 	return 0, nil, errUnsupported
 }
 

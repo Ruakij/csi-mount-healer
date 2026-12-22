@@ -123,7 +123,7 @@ func TestLiveSwap(t *testing.T) {
 
 	cmd, ask := startChild(t, path)
 
-	ns, dead, err := swapMounts(cmd.Process.Pid, []liveMount{{target: node, path: path, readOnly: true}}, nil, "")
+	ns, dead, err := swapMounts(newProber(time.Minute), cmd.Process.Pid, []liveMount{{target: node, path: path, readOnly: true}}, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,6 +219,30 @@ func TestSwapContainerKeepsReadOnly(t *testing.T) {
 	}
 	if got := ask("touch"); !strings.Contains(got, "read-only") {
 		t.Errorf("write to the read-only volume after the swap: %s", got)
+	}
+}
+
+// A lookup that hangs in the new mount fails the swap instead of blocking it.
+func TestSwapContainerLookupHangs(t *testing.T) {
+	path, node := t.TempDir(), filepath.Join(t.TempDir(), "node")
+	mountFUSE(t, node)
+	cmd, _ := startChild(t, path)
+
+	h := &Healer{prober: newProber(time.Second)}
+	rt := statusRuntime{pid: cmd.Process.Pid}
+	c := corev1.Container{Name: "app", VolumeMounts: []corev1.VolumeMount{{Name: "data", MountPath: path, SubPath: "sub"}}}
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.swapContainer(context.Background(), rt, "id", c, map[string]string{"data": node})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errLookupHung) {
+			t.Errorf("swap = %v, want a hung lookup", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Error("the swap is still blocked on the lookup")
 	}
 }
 
@@ -339,7 +363,7 @@ func TestLiveSwapNested(t *testing.T) {
 	failSwap := func(want ...string) {
 		t.Helper()
 		before := mountinfo()
-		_, _, err := swapMounts(cmd.Process.Pid, []liveMount{{target: node, path: path}}, sources, hostNS)
+		_, _, err := swapMounts(newProber(time.Minute), cmd.Process.Pid, []liveMount{{target: node, path: path}}, sources, hostNS)
 		for _, w := range want {
 			if err == nil || !strings.Contains(err.Error(), w) {
 				t.Errorf("swap: %v, want an error with %q", err, w)
@@ -362,7 +386,7 @@ func TestLiveSwapNested(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(node, "cache"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := swapMounts(cmd.Process.Pid, []liveMount{{target: node, path: path}}, sources, hostNS); err != nil {
+	if _, _, err := swapMounts(newProber(time.Minute), cmd.Process.Pid, []liveMount{{target: node, path: path}}, sources, hostNS); err != nil {
 		t.Fatal(err)
 	}
 	if got := ask("ls"); got != "<nil> cache host logs new profiles.yaml" {
@@ -379,7 +403,7 @@ func TestLiveSwapNested(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := filepath.Join(path, "logs")
-	if _, _, err := swapMounts(cmd.Process.Pid, []liveMount{{target: filepath.Join(node, "logs"), path: logs}, {target: node, path: path}}, sources, hostNS); err != nil {
+	if _, _, err := swapMounts(newProber(time.Minute), cmd.Process.Pid, []liveMount{{target: filepath.Join(node, "logs"), path: logs}, {target: node, path: path}}, sources, hostNS); err != nil {
 		t.Fatal(err)
 	}
 	for file, want := range map[string]string{"logs/newlogs": "<nil>", "cache/kept": "cache <nil>"} {

@@ -13,19 +13,25 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
 	corev1 "k8s.io/api/core/v1"
 )
 
+// errLookupHung is the error of a lookup of a swap that does not return, as in a
+// FUSE mount whose root answers while its lookups hang.
+var errLookupHung = errors.New("a lookup did not return in time")
+
 // swapMounts replaces what is mounted at each path in the mount namespace of pid
 // with a clone of the new mount on the node, and returns the inode of that
 // namespace and the ids of the replaced mounts. Other mounts right below a
 // replaced one are mounted again on the new mount from their sources, which
 // map each container path the runtime bound to the host path it bound from,
-// in the mount namespace hostNS.
-func swapMounts(pid int, mounts []liveMount, sources map[string]liveMount, hostNS string) (uint64, map[uint64]bool, error) {
+// in the mount namespace hostNS. A lookup that hangs for the timeout of p fails
+// the swap before anything changes.
+func swapMounts(p *prober, pid int, mounts []liveMount, sources map[string]liveMount, hostNS string) (uint64, map[uint64]bool, error) {
 	ns, err := nsInode(fmt.Sprintf("/proc/%d", pid))
 	if err != nil {
 		return 0, nil, err
@@ -84,7 +90,7 @@ func swapMounts(pid int, mounts []liveMount, sources map[string]liveMount, hostN
 		}
 	}()
 	for _, m := range mounts {
-		fd, err := cloneMount(m)
+		fd, err := p.open(lookupKey(m.target, m.subPath), func() (int, error) { return cloneMount(m) })
 		if err != nil {
 			return 0, nil, fmt.Errorf("cloning the new mount for %s: %w", m.path, err)
 		}
@@ -92,28 +98,33 @@ func swapMounts(pid int, mounts []liveMount, sources map[string]liveMount, hostN
 	}
 	// Every child is cloned and has its mount point in the new mount before
 	// anything changes, so a swap that cannot carry one leaves all in place.
-	if slices.ContainsFunc(carry, func(cs []child) bool { return len(cs) > 0 }) {
-		// Host paths of the runtime may lie outside what the healer mounts.
-		if err := inMountNS(hostNS, 0, func() error {
-			for _, cs := range carry {
-				for j := range cs {
-					fd, err := cloneSource(cs[j].src)
-					if err != nil {
-						return fmt.Errorf("cloning %s for %s: %w", cs[j].src.target, cs[j].point, err)
-					}
-					cs[j].clone = fd
-				}
+	for _, cs := range carry {
+		for j := range cs {
+			src := cs[j].src
+			fd, err := p.open(lookupKey(src.target, ""), func() (int, error) {
+				fd := -1
+				// Host paths of the runtime may lie outside what the healer mounts.
+				err := inMountNS(hostNS, 0, func() (err error) {
+					fd, err = cloneSource(src)
+					return err
+				})
+				return fd, err
+			})
+			if err != nil {
+				return 0, nil, fmt.Errorf("cloning %s for %s: %w", src.target, cs[j].point, err)
 			}
-			return nil
-		}); err != nil {
-			return 0, nil, err
+			cs[j].clone = fd
 		}
 	}
 	for i, m := range mounts {
-		for j := range carry[i] {
-			if err := openMountPoint(clones[i], m.path, &carry[i][j]); err != nil {
-				return 0, nil, err
+		for j, c := range carry[i] {
+			parent := clones[i]
+			key := lookupKey(m.target, filepath.Join(m.subPath, strings.TrimPrefix(c.point, m.path)))
+			at, err := p.open(key, func() (int, error) { return openMountPoint(parent, m.path, c) })
+			if err != nil {
+				return 0, nil, fmt.Errorf("carrying %s over: %w", c.point, err)
 			}
+			carry[i][j].at = at
 		}
 	}
 
@@ -227,6 +238,37 @@ type child struct {
 	clone, at int
 }
 
+// lookupKey is the key of the hung state of a lookup of path below target.
+func lookupKey(target, path string) string { return target + "\x00" + path }
+
+// open runs a lookup that returns a file descriptor, with the timeout and the
+// hung state that run has for key. A descriptor that arrives late is closed.
+func (p *prober) open(key string, lookup func() (int, error)) (int, error) {
+	var mu sync.Mutex
+	fd, late := -1, false
+	_, err := p.run(key, func() (bool, error) {
+		got, err := lookup()
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case err != nil:
+		case late:
+			unix.Close(got)
+		default:
+			fd = got
+		}
+		return false, err
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if errors.Is(err, errHung) {
+		late = true
+		closeFD(fd)
+		return -1, errLookupHung
+	}
+	return fd, err
+}
+
 // cloneSource returns a detached recursive clone of the host path src.target.
 func cloneSource(src liveMount) (int, error) {
 	fd, err := unix.OpenTree(unix.AT_FDCWD, src.target, unix.OPEN_TREE_CLONE|unix.AT_RECURSIVE|unix.OPEN_TREE_CLOEXEC)
@@ -241,24 +283,25 @@ func cloneSource(src liveMount) (int, error) {
 }
 
 // openMountPoint opens the mount point of c in parent, the new mount for path.
-func openMountPoint(parent int, path string, c *child) error {
+func openMountPoint(parent int, path string, c child) (int, error) {
 	missing := fmt.Errorf("%s is mounted below %s, and its mount point is missing in the new mount", c.point, path)
 	at, err := unix.Openat2(parent, "."+strings.TrimPrefix(c.point, path), &unix.OpenHow{
 		Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_MAGICLINKS,
 	})
 	if err != nil {
-		return fmt.Errorf("%w: %w", missing, err)
+		return -1, fmt.Errorf("%w: %w", missing, err)
 	}
-	c.at = at
 	var cst, ast unix.Stat_t
-	if err := errors.Join(unix.Fstat(c.clone, &cst), unix.Fstat(at, &ast)); err != nil {
-		return err
-	}
+	err = errors.Join(unix.Fstat(c.clone, &cst), unix.Fstat(at, &ast))
 	// move_mount refuses a directory on a file and the other way round.
-	if (cst.Mode&unix.S_IFMT == unix.S_IFDIR) != (ast.Mode&unix.S_IFMT == unix.S_IFDIR) {
-		return missing
+	if err == nil && (cst.Mode&unix.S_IFMT == unix.S_IFDIR) != (ast.Mode&unix.S_IFMT == unix.S_IFDIR) {
+		err = missing
 	}
-	return nil
+	if err != nil {
+		unix.Close(at)
+		return -1, err
+	}
+	return at, nil
 }
 
 // cloneMount returns a detached clone of the new mount, or of the subPath in it.

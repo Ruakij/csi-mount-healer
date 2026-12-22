@@ -3,6 +3,8 @@ package healer
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"strings"
 	"sync"
 	"time"
 )
@@ -73,11 +75,12 @@ func (p *prober) run(key string, check func() (bool, error)) (bool, error) {
 	return false, errHung
 }
 
-// forget drops the hung state of path, for when what is mounted there changed.
-// The stat still stuck on the old mount leaks until it returns.
+// forget drops the hung state of path and of the lookups below it, for when what
+// is mounted there changed. A check still stuck on the old mount leaks until it
+// returns.
 func (p *prober) forget(path string) {
 	p.mu.Lock()
-	delete(p.hung, path)
+	maps.DeleteFunc(p.hung, func(key string, _ bool) bool { return key == path || strings.HasPrefix(key, path+"\x00") })
 	p.mu.Unlock()
 }
 

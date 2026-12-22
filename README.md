@@ -254,7 +254,7 @@ the pods when `config.metrics-addr` is set; any pod scrape config (annotations,
 | `-kubelet-root` | `KUBELET_ROOT` | `/var/lib/kubelet` | kubelet directory, mounted at the same path as on the node |
 | `-interval` | `INTERVAL` | `1m` | time between two checks of every mount |
 | `-strikes` | `STRIKES` | `3` | failed checks in a row before a mount is healed |
-| `-stat-timeout` | `STAT_TIMEOUT` | `30s` | how long a `stat` may take before the mount counts as hung. It must exceed the longest stall of the backend: too low a value remounts working volumes and restarts containers |
+| `-stat-timeout` | `STAT_TIMEOUT` | `30s` | how long a `stat` may take before the mount counts as hung, and how long each lookup of the live swap may take. It must exceed the longest stall of the backend: too low a value remounts working volumes and restarts containers |
 | `-tiers` | `TIERS` | `live,restart,delete` | [heal tiers](#heal-tiers) to use; empty only reports |
 | `-live-timeout` | `LIVE_TIMEOUT` | `1m` | how long a swapped container may hold the dead mount before it is escalated; `0` disables that |
 | `-remount-attempts` | `REMOUNT_ATTEMPTS` | `3` | heals in a row that may fail on a reachable driver before the volume is [escalated](#heal-tiers); `0` never escalates |

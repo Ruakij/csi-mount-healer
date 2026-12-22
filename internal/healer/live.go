@@ -108,7 +108,7 @@ func (h *Healer) swapContainer(ctx context.Context, rt runtimeapi.RuntimeService
 		mounts[i].readOnly = mounts[i].readOnly || sources[mounts[i].path].readOnly
 	}
 	// With hostPID, pid 1 is the init of the node.
-	s.ns, s.dead, err = swapMounts(s.pid, mounts, sources, "/proc/1/ns/mnt")
+	s.ns, s.dead, err = swapMounts(h.prober, s.pid, mounts, sources, "/proc/1/ns/mnt")
 	if err == nil {
 		// A probe still hung on the old mount says nothing about the new one.
 		for _, m := range mounts {
