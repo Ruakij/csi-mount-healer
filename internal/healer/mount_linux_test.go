@@ -383,6 +383,19 @@ func TestRemount(t *testing.T) {
 	}
 }
 
+// With the guards off no flag is touched, which some filesystems do not support.
+func TestRemountGuardsOff(t *testing.T) {
+	r := newRemountTest(t, GuardOff)
+	r.h.cfg.GuardStage = false
+	r.h.changeGuard = func(path string, on bool) (bool, error) {
+		t.Errorf("guard of %s set to %v", path, on)
+		return false, nil
+	}
+	if _, err := r.h.remount(context.Background(), r.pod, r.v); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A volume staged below the staging directory is live for other pods, so it is
 // published from as it is.
 func TestRemountStagedBelow(t *testing.T) {

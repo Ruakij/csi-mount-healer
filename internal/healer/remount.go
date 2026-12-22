@@ -72,17 +72,22 @@ func (h *Healer) remount(ctx context.Context, pod *corev1.Pod, v volume) (name s
 	// Drivers remove the target directory on unpublish, which the guard forbids.
 	// The directory is guarded again as soon as the driver is done with it, even
 	// if the rest fails.
-	if err := h.setGuard(v.target, false); err != nil {
+	// guard sets the immutable flag of the target, unless the guards are off.
+	guard := func(on bool) error {
+		if h.cfg.Guard == GuardOff {
+			return nil
+		}
+		return h.setGuard(v.target, on)
+	}
+	if err := guard(false); err != nil {
 		return "", err
 	}
 	torn := false
 	defer func() {
 		if torn && err != nil {
 			h.unmounted[v.target] = true
-			if h.cfg.Guard != GuardOff {
-				if gerr := h.setGuard(v.target, true); gerr != nil {
-					klog.Errorf("guarding %s after the failed remount: %v", v.target, gerr)
-				}
+			if gerr := guard(true); gerr != nil {
+				klog.Errorf("guarding %s after the failed remount: %v", v.target, gerr)
 			}
 			klog.Errorf("remount of %s failed, nothing is mounted on it (guard %s), healing again at the next check: %v", v.target, h.cfg.Guard, err)
 		}
@@ -96,10 +101,8 @@ func (h *Healer) remount(ctx context.Context, pod *corev1.Pod, v volume) (name s
 	if uerr != nil {
 		klog.Warningf("NodeUnpublishVolume %s: %v, detaching it instead", v.target, uerr)
 	}
-	if h.cfg.Guard != GuardOff {
-		if err := h.setGuard(v.target, true); err != nil {
-			klog.Warningf("guarding %s: %v", v.target, err)
-		}
+	if err := guard(true); err != nil {
+		klog.Warningf("guarding %s: %v", v.target, err)
 	}
 	if err := detach(v.target); err != nil {
 		return "", err
@@ -107,10 +110,8 @@ func (h *Healer) remount(ctx context.Context, pod *corev1.Pod, v volume) (name s
 	if err := os.MkdirAll(v.target, 0o750); err != nil {
 		return "", err
 	}
-	if h.cfg.Guard != GuardOff {
-		if err := h.setGuard(v.target, true); err != nil {
-			return "", err
-		}
+	if err := guard(true); err != nil {
+		return "", err
 	}
 	pctx, pcancel := context.WithTimeout(ctx, csiTimeout)
 	defer pcancel()
@@ -161,8 +162,10 @@ func (h *Healer) restage(ctx context.Context, node csi.NodeClient, req *csi.Node
 	}
 	klog.Infof("restaging %s: %v", path, dead)
 	// The driver may remove and recreate the directory.
-	if err := h.setGuard(path, false); err != nil {
-		return err
+	if h.cfg.GuardStage {
+		if err := h.setGuard(path, false); err != nil {
+			return err
+		}
 	}
 	cctx, cancel := context.WithTimeout(ctx, csiTimeout)
 	defer cancel()
