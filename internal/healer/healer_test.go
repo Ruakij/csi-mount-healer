@@ -253,6 +253,30 @@ func TestRemountAttemptsSurviveExtraChecks(t *testing.T) {
 	}
 }
 
+// A terminating pod is only force deleted once its grace period is over, with a
+// margin for a node clock ahead of the API server.
+func TestForceDeleteAfterGracePeriod(t *testing.T) {
+	for _, tt := range []struct {
+		left    time.Duration
+		deletes int
+	}{{time.Hour, 0}, {-time.Second, 0}, {-20 * time.Second, 0}, {-time.Minute, 1}} {
+		pod := ownedPod()
+		end := metav1.NewTime(time.Now().Add(tt.left))
+		pod.DeletionTimestamp = &end
+		h, client, _ := deadHealer(t, pod, Config{ForceDelete: true})
+		h.scan(context.Background())
+		deletes := podDeletes(client)
+		if len(deletes) != tt.deletes {
+			t.Errorf("%v of the grace period left: %d deletes, want %d", tt.left, len(deletes), tt.deletes)
+		}
+		for _, d := range deletes {
+			if d.GracePeriodSeconds == nil || *d.GracePeriodSeconds != 0 {
+				t.Errorf("not force deleted: %v", d)
+			}
+		}
+	}
+}
+
 func TestEveryRechecks(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

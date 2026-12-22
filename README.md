@@ -127,7 +127,7 @@ event. With `-tiers=` empty, dead mounts are only reported.
 |---|---|---|---|---|
 | `live` | the volume is remounted through its driver, and the new mount replaces the dead one inside each running container that uses it | the pod keeps everything, including the memory of every process | open files, working directories and mapped files on the dead mount stay broken; needs `hostPID` and Linux 5.12 | per container: a `subPathExpr`, a mount below the mount path that the runtime did not make or whose mount point is missing in the new mount, or a failed swap |
 | `restart` | the volume is remounted, and the containers that use it are stopped for kubelet to start them again | the pod keeps its IP, its place on the node and every container that does not use the volume | the restarted containers lose their memory and are down until they start again | `restartPolicy` is not `Always`, or the pod is terminating |
-| `delete` | the pod is deleted, and force deleted when it is already terminating | works whatever state the mount or driver is in | everything is lost; the new pod may land on another node with a new IP; a force deleted pod's processes may outlive it next to the replacement | the pod has no controller to recreate it (no `ownerReferences`) and is not terminating |
+| `delete` | the pod is deleted, and force deleted when it is still terminating 30s after its grace period | works whatever state the mount or driver is in | everything is lost; the new pod may land on another node with a new IP; a force deleted pod's processes may outlive it next to the replacement | the pod has no controller to recreate it (no `ownerReferences`) and is not terminating |
 
 The live tier works per container: a container it cannot swap goes to the next
 tier right away, and so does one whose processes still hold the dead mount
@@ -191,7 +191,7 @@ driver that takes longer, raise `-strikes` or `-interval`.
 | The same, with `-remount-attempts=0` | healed again at every following check | `DeadMount`, `RemountFailed` |
 | `-check-containers` finds the copy of a healthy volume dead in a container | no remount; `live` swaps the current mount into that container only, else it is restarted or the pod deleted as above | `DeadMount`, `Remounted`, or as above |
 | The pod has no controller and no other tier heals it | nothing | `DeadMount`, `NotHealed` |
-| The pod is stuck terminating on a dead mount | force deleted, unless `-force-delete=false` | `DeadMount`, `DeletingPod` or `NotHealed` |
+| The pod is stuck terminating on a dead mount 30s past its grace period | force deleted, unless `-force-delete=false` | `DeadMount`, `DeletingPod` or `NotHealed` |
 | `-tiers=` is empty | nothing; repeats every `-strikes` checks while the mount stays dead | `DeadMount`, `NotHealed` |
 
 ## Guards

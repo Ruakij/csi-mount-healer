@@ -629,6 +629,11 @@ func deadReason(pod *corev1.Pod, mounted bool, err error) string {
 	return ""
 }
 
+// forceDeleteMargin is how long past the end of its grace period a terminating
+// pod is left before the force delete. The API server set that end by its own
+// clock, which the clock of the node may be ahead of.
+const forceDeleteMargin = 30 * time.Second
+
 // heal reports false when the remount failed with attempts left, for the next
 // check to heal again. Only the dead volumes are remounted through the driver;
 // the tiers then act on each container for the volumes that are dead in it. The
@@ -638,6 +643,11 @@ func (h *Healer) heal(ctx context.Context, pod *corev1.Pod, d *podDue) bool {
 	healed, retry := true, false
 	from, why := Tier(0), ""
 	if pod.DeletionTimestamp != nil {
+		// The timestamp is the end of the grace period, until which the processes
+		// may still be shutting down.
+		if time.Since(pod.DeletionTimestamp.Time) < forceDeleteMargin {
+			return false
+		}
 		from, why = TierDelete, "it is stuck terminating on a dead mount"
 	}
 	// The volumes that are dead for each container, once remounted, until the
