@@ -19,12 +19,15 @@ type prober struct {
 	// statIn is stat for a path as the process with the given pid sees it.
 	statIn func(int, string) (bool, error)
 
-	mu   sync.Mutex
-	hung map[string]bool
+	mu sync.Mutex
+	// hung maps what a check is stuck on to the number of that check, so only its
+	// own return clears the mark.
+	hung  map[string]uint64
+	hangs uint64
 }
 
 func newProber(timeout time.Duration) *prober {
-	return &prober{timeout: timeout, stat: stat, statIn: statInRoot, hung: map[string]bool{}}
+	return &prober{timeout: timeout, stat: stat, statIn: statInRoot, hung: map[string]uint64{}}
 }
 
 // probe reports whether path is a mount root.
@@ -42,7 +45,7 @@ func rootKey(pid int, path string) string { return fmt.Sprintf("/proc/%d/root%s"
 // run runs a check of what key names, which stays hung until it returns.
 func (p *prober) run(key string, check func() (bool, error)) (bool, error) {
 	p.mu.Lock()
-	hung := p.hung[key]
+	_, hung := p.hung[key]
 	p.mu.Unlock()
 	if hung {
 		return false, errHung
@@ -64,12 +67,17 @@ func (p *prober) run(key string, check func() (bool, error)) (bool, error) {
 	}
 
 	p.mu.Lock()
-	p.hung[key] = true
+	p.hangs++
+	n := p.hangs
+	p.hung[key] = n
 	p.mu.Unlock()
 	go func() {
 		<-done
 		p.mu.Lock()
-		delete(p.hung, key)
+		// A check of what is mounted there since the key was forgotten may hang.
+		if p.hung[key] == n {
+			delete(p.hung, key)
+		}
 		p.mu.Unlock()
 	}()
 	return false, errHung
@@ -80,7 +88,7 @@ func (p *prober) run(key string, check func() (bool, error)) (bool, error) {
 // returns.
 func (p *prober) forget(path string) {
 	p.mu.Lock()
-	maps.DeleteFunc(p.hung, func(key string, _ bool) bool { return key == path || strings.HasPrefix(key, path+"\x00") })
+	maps.DeleteFunc(p.hung, func(key string, _ uint64) bool { return key == path || strings.HasPrefix(key, path+"\x00") })
 	p.mu.Unlock()
 }
 

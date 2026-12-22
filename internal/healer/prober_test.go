@@ -79,3 +79,28 @@ func TestProberHungIn(t *testing.T) {
 		t.Errorf("statIn called %d times, want a new call after forgetting", n)
 	}
 }
+
+// A check of a forgotten path that returns late leaves the mark of the check
+// that hangs since.
+func TestProberForgottenCheckReturns(t *testing.T) {
+	p := newProber(10 * time.Millisecond)
+	first, second := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(second) })
+	gates := []chan struct{}{first, second}
+	var calls atomic.Int32
+	p.stat = func(string) (bool, error) {
+		if n := int(calls.Add(1)); n <= len(gates) {
+			<-gates[n-1]
+		}
+		return true, nil
+	}
+	_, _ = p.probe("/x")
+	p.forget("/x")
+	_, _ = p.probe("/x")
+	close(first)
+	// The goroutine clearing the mark has nothing to signal on.
+	time.Sleep(50 * time.Millisecond)
+	if _, err := p.probe("/x"); !errors.Is(err, errHung) {
+		t.Errorf("probe = %v with %d stats started, want the path still hung", err, calls.Load())
+	}
+}
