@@ -471,6 +471,14 @@ func (cv containerVolumes) add(container, podVolume, target string) {
 	cv[container][podVolume] = target
 }
 
+func (cv containerVolumes) merge(from containerVolumes) {
+	for container, vols := range from {
+		for podVolume, target := range vols {
+			cv.add(container, podVolume, target)
+		}
+	}
+}
+
 // mountedBy returns, for each container, those of podVolumes that it mounts.
 func mountedBy(pod *corev1.Pod, podVolumes map[string]string) containerVolumes {
 	mounted := containerVolumes{}

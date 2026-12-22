@@ -699,11 +699,7 @@ func (h *Healer) heal(ctx context.Context, pod *corev1.Pod, d *podDue) bool {
 	// The volumes that are dead for each container, once remounted, until the
 	// tiers acted for them.
 	dead := containerVolumes{}
-	for name, vols := range d.containers {
-		for podVolume, target := range vols {
-			dead.add(name, podVolume, target)
-		}
-	}
+	dead.merge(d.containers)
 	remounted := false
 	var remountErr error
 	h.escalate(pod, from, why, func(t Tier, why string) error {
@@ -724,11 +720,7 @@ func (h *Healer) heal(ctx context.Context, pod *corev1.Pod, d *podDue) bool {
 			}
 			// Volumes remounted before another one failed count as well: the next check
 			// finds their publish paths healthy.
-			for name, vols := range mountedBy(pod, podVolumes) {
-				for podVolume, target := range vols {
-					dead.add(name, podVolume, target)
-				}
-			}
+			dead.merge(mountedBy(pod, podVolumes))
 		}
 		if remountErr != nil {
 			// Every tier before delete needs the remount for its volumes; it is not

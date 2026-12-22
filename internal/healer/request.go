@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strconv"
 
@@ -129,9 +130,7 @@ func buildRequests(in requestInputs) (volumeRequests, error) {
 
 	if in.driver.Spec.PodInfoOnMount != nil && *in.driver.Spec.PodInfoOnMount {
 		merged := map[string]string{}
-		for k, v := range attrs {
-			merged[k] = v
-		}
+		maps.Copy(merged, attrs)
 		merged["csi.storage.k8s.io/pod.name"] = in.pod.Name
 		merged["csi.storage.k8s.io/pod.namespace"] = in.pod.Namespace
 		merged["csi.storage.k8s.io/pod.uid"] = string(in.pod.UID)
