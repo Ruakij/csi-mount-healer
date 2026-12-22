@@ -17,6 +17,8 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
 )
 
@@ -182,6 +184,72 @@ func TestHealAttempts(t *testing.T) {
 				t.Errorf("pod deleted = %v, want %v", deleted, tt.heals > 0)
 			}
 		})
+	}
+}
+
+// deadHealer is a healer with one volume of pod, which is dead and one strike
+// short of a heal. Its remount fails for lack of a vol_data.json.
+func deadHealer(t *testing.T, pod *corev1.Pod, cfg Config) (*Healer, *fake.Clientset, volume) {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "pods", string(pod.UID), "volumes", "kubernetes.io~csi", "pv-1")
+	v := volume{podUID: pod.UID, dir: dir, target: filepath.Join(dir, "mount")}
+	if err := os.MkdirAll(v.target, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	client := fake.NewClientset(pod)
+	cfg.NodeName, cfg.KubeletRoot, cfg.KubeClient, cfg.Guard = "n", root, client, GuardOff
+	cfg.Interval, cfg.Strikes, cfg.StatTimeout = time.Minute, 3, time.Second
+	h, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.cfg.Tiers.Set("live,restart,delete"); err != nil {
+		t.Fatal(err)
+	}
+	h.events = record.NewFakeRecorder(100)
+	h.pods = cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{uidIndex: indexByUID})
+	if err := h.pods.Add(pod); err != nil {
+		t.Fatal(err)
+	}
+	h.prober.stat = func(string) (bool, error) { return false, syscall.ENOTCONN }
+	h.strikes[v.target] = strike{n: 2, first: time.Now().Add(-time.Hour), at: time.Now().Add(-time.Minute)}
+	return h, client, v
+}
+
+// ownedPod is a running pod that the restart and delete tiers apply to.
+func ownedPod() *corev1.Pod {
+	pod := runningPod()
+	pod.Spec.RestartPolicy = corev1.RestartPolicyAlways
+	pod.OwnerReferences = []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "app"}}
+	return pod
+}
+
+func podDeletes(c *fake.Clientset) (opts []metav1.DeleteOptions) {
+	for _, a := range c.Actions() {
+		if d, ok := a.(k8stesting.DeleteAction); ok {
+			opts = append(opts, d.GetDeleteOptions())
+		}
+	}
+	return opts
+}
+
+// A check between two heals, as a change of the mount table triggers one, leaves
+// the count of failed remounts.
+func TestRemountAttemptsSurviveExtraChecks(t *testing.T) {
+	h, client, v := deadHealer(t, ownedPod(), Config{RemountAttempts: 3})
+	for heal := 1; heal <= 3; heal++ {
+		if n := len(podDeletes(client)); n != 0 {
+			t.Fatalf("pod deleted before heal %d", heal)
+		}
+		h.scan(context.Background())
+		h.scan(context.Background())
+		s := h.strikes[v.target]
+		s.at = s.at.Add(-time.Minute)
+		h.strikes[v.target] = s
+	}
+	if len(podDeletes(client)) == 0 {
+		t.Error("pod not deleted after 3 failed remounts")
 	}
 }
 

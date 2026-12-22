@@ -527,6 +527,8 @@ func (h *Healer) scan(ctx context.Context) (recheck bool) {
 	if err != nil {
 		klog.Warningf("reading mounts: %v", err)
 	}
+	// broken are the pods with a dead publish path, due for a heal or not.
+	broken := map[types.UID]bool{}
 	for _, v := range h.volumes("*") {
 		pod := h.pod(v.podUID)
 		if pod == nil || !h.selected(pod, v) {
@@ -546,6 +548,7 @@ func (h *Healer) scan(ctx context.Context) (recheck bool) {
 			}
 			continue
 		}
+		broken[pod.UID] = true
 		heal, again := h.fail(pod, v.target, filepath.Base(v.dir), reason)
 		recheck = recheck || again
 		if heal {
@@ -588,11 +591,9 @@ func (h *Healer) scan(ctx context.Context) (recheck bool) {
 			delete(h.strikes, key)
 		}
 	}
-	for uid := range h.failed {
-		if d := due[uid]; d == nil || len(d.dead) == 0 {
-			delete(h.failed, uid)
-		}
-	}
+	// Extra checks, as every change of the mount table triggers one, find the
+	// pod not due, so only a healthy pod starts its count anew.
+	maps.DeleteFunc(h.failed, func(uid types.UID, _ int) bool { return !broken[uid] })
 	for uid, d := range due {
 		healed := true
 		if pod := h.pod(uid); pod != nil {
