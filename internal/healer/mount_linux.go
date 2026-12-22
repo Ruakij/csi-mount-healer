@@ -139,7 +139,9 @@ func stagingBinds() (map[string]bool, error) {
 	}
 	binds := map[string]bool{}
 	for _, m := range infos {
-		binds[m.point] = strings.Contains(m.root, "/plugins/kubernetes.io/csi/") && strings.HasSuffix(m.root, "/globalmount")
+		// The kernel marks the root of a bind of a directory that was removed.
+		root := strings.TrimSuffix(m.root, "//deleted")
+		binds[m.point] = strings.Contains(root, "/plugins/kubernetes.io/csi/") && strings.HasSuffix(root, "/globalmount")
 	}
 	return binds, nil
 }

@@ -623,6 +623,20 @@ func TestStagingBinds(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = detach(live) })
+	// A bind of a staging directory that was removed since, where writes fail.
+	gone, removed := stagingPath(root, "d", "gone"), filepath.Join(root, "removed")
+	for _, d := range []string{gone, removed} {
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := unix.Mount(gone, removed, "", unix.MS_BIND, ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = detach(removed) })
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
 
 	binds, err := stagingBinds()
 	if err != nil {
@@ -630,6 +644,9 @@ func TestStagingBinds(t *testing.T) {
 	}
 	if !binds[bare] {
 		t.Error("bind of the bare staging directory not found")
+	}
+	if !binds[removed] {
+		t.Error("bind of the removed staging directory not found")
 	}
 	if binds[live] || binds[staging] {
 		t.Error("bind of the live staging mount reported as bare")
