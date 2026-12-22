@@ -167,9 +167,9 @@ func (h *Healer) restage(ctx context.Context, node csi.NodeClient, req *csi.Node
 			return err
 		}
 	}
-	cctx, cancel := context.WithTimeout(ctx, csiTimeout)
-	defer cancel()
-	if _, err := node.NodeUnstageVolume(cctx, &csi.NodeUnstageVolumeRequest{
+	uctx, ucancel := context.WithTimeout(ctx, csiTimeout)
+	defer ucancel()
+	if _, err := node.NodeUnstageVolume(uctx, &csi.NodeUnstageVolumeRequest{
 		VolumeId: req.VolumeId, StagingTargetPath: path,
 	}); err != nil {
 		klog.Warningf("NodeUnstageVolume %s: %v, detaching it instead", path, err)
@@ -190,7 +190,10 @@ func (h *Healer) restage(ctx context.Context, node csi.NodeClient, req *csi.Node
 	if err := os.MkdirAll(path, 0o750); err != nil {
 		return err
 	}
-	if _, err := node.NodeStageVolume(cctx, req); err != nil {
+	// An unstage that hangs on the dead mount must not use up the time of the stage.
+	sctx, scancel := context.WithTimeout(ctx, csiTimeout)
+	defer scancel()
+	if _, err := node.NodeStageVolume(sctx, req); err != nil {
 		return fmt.Errorf("NodeStageVolume: %w", err)
 	}
 	if err := h.verifyStage(path); err != nil {

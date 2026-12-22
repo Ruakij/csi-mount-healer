@@ -457,6 +457,35 @@ func TestRemountRestagesBelow(t *testing.T) {
 	}
 }
 
+// deadlineNode records the deadlines of the staging calls and fails the stage.
+type deadlineNode struct {
+	csi.NodeClient
+	unstage, stage time.Time
+}
+
+func (n *deadlineNode) NodeUnstageVolume(ctx context.Context, _ *csi.NodeUnstageVolumeRequest, _ ...grpc.CallOption) (*csi.NodeUnstageVolumeResponse, error) {
+	n.unstage, _ = ctx.Deadline()
+	return &csi.NodeUnstageVolumeResponse{}, nil
+}
+
+func (n *deadlineNode) NodeStageVolume(ctx context.Context, _ *csi.NodeStageVolumeRequest, _ ...grpc.CallOption) (*csi.NodeStageVolumeResponse, error) {
+	n.stage, _ = ctx.Deadline()
+	return nil, errors.New("driver broke")
+}
+
+// An unstage that takes long leaves the stage its full time.
+func TestRestageTimeouts(t *testing.T) {
+	h := &Healer{prober: newProber(time.Second), mountPoints: mountPoints}
+	node := &deadlineNode{}
+	req := &csi.NodeStageVolumeRequest{StagingTargetPath: filepath.Join(t.TempDir(), "globalmount")}
+	if err := h.restage(context.Background(), node, req); err == nil {
+		t.Fatal("restage succeeded though the stage failed")
+	}
+	if !node.stage.After(node.unstage) {
+		t.Errorf("stage deadline %v, want its own, after the unstage deadline %v", node.stage, node.unstage)
+	}
+}
+
 // A publish that fails leaves the torn down target guarded, marked for the
 // sweep to keep guarded, and counted. The next remount publishes onto the guarded
 // directory, which an immutable directory allows as a mount point.
