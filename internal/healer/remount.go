@@ -155,10 +155,11 @@ func (h *Healer) detachSubpaths(pod *corev1.Pod, volumeDir, container string) er
 // is left alone: other pods on this node may be publishing from it.
 func (h *Healer) restage(ctx context.Context, node csi.NodeClient, req *csi.NodeStageVolumeRequest) error {
 	path := req.StagingTargetPath
-	if mounted, err := h.prober.probe(path); err == nil && mounted {
+	dead := h.checkStage(path)
+	if dead == nil {
 		return nil
 	}
-	klog.Infof("restaging %s", path)
+	klog.Infof("restaging %s: %v", path, dead)
 	// The driver may remove and recreate the directory.
 	if err := h.setGuard(path, false); err != nil {
 		return err
@@ -173,17 +174,83 @@ func (h *Healer) restage(ctx context.Context, node csi.NodeClient, req *csi.Node
 	if err := detach(path); err != nil {
 		return err
 	}
+	// Those on the directory itself went with it.
+	below, err := h.mountsBelow(path)
+	if err != nil {
+		return err
+	}
+	for _, p := range below {
+		if err := detach(p); err != nil {
+			return err
+		}
+	}
 	if err := os.MkdirAll(path, 0o750); err != nil {
 		return err
 	}
 	if _, err := node.NodeStageVolume(cctx, req); err != nil {
 		return fmt.Errorf("NodeStageVolume: %w", err)
 	}
-	if err := h.verify(path); err != nil {
+	if err := h.verifyStage(path); err != nil {
 		return err
 	}
 	if h.cfg.GuardStage {
 		return h.setGuard(path, true)
+	}
+	return nil
+}
+
+// checkStage returns why the staging directory path holds no live volume. Some
+// drivers mount the volume below the directory rather than on it, so with nothing
+// on path, live mounts below it count too.
+func (h *Healer) checkStage(path string) error {
+	mounted, err := h.prober.probe(path)
+	if err != nil || mounted {
+		return err
+	}
+	below, err := h.mountsBelow(path)
+	if err != nil {
+		return err
+	}
+	for _, p := range below {
+		ok, err := h.prober.probe(p)
+		if err != nil {
+			return fmt.Errorf("%s: %w", p, err)
+		}
+		mounted = mounted || ok
+	}
+	if !mounted {
+		return errors.New("nothing is mounted on or below it")
+	}
+	return nil
+}
+
+// mountsBelow lists the mount points below path, each before those below it.
+func (h *Healer) mountsBelow(path string) ([]string, error) {
+	points, err := h.mountPoints()
+	if err != nil {
+		return nil, err
+	}
+	var below []string
+	for p := range points {
+		if strings.HasPrefix(p, path+"/") {
+			below = append(below, p)
+		}
+	}
+	slices.Sort(below)
+	return below, nil
+}
+
+// verifyStage is verify for a staging directory.
+func (h *Healer) verifyStage(path string) error {
+	below, err := h.mountsBelow(path)
+	if err != nil {
+		return err
+	}
+	for _, p := range append(below, path) {
+		h.prober.forget(p)
+	}
+	if err := h.checkStage(path); err != nil {
+		return fmt.Errorf("driver reported success but %s is not staged: %w", path, err)
 	}
 	return nil
 }

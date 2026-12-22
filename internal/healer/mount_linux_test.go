@@ -217,6 +217,10 @@ type fakeDriver struct {
 	published      *csi.NodePublishVolumeRequest
 	// publishErr fails the publish when set.
 	publishErr error
+	// below is the directory in the staging directory the volume is staged on.
+	below      string
+	unstaged   int
+	unstageErr error
 }
 
 func (d *fakeDriver) GetInfo(context.Context, *registerapi.InfoRequest) (*registerapi.PluginInfo, error) {
@@ -230,11 +234,19 @@ func (d *fakeDriver) NodeGetCapabilities(context.Context, *csi.NodeGetCapabiliti
 }
 
 func (d *fakeDriver) NodeStageVolume(_ context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
-	return &csi.NodeStageVolumeResponse{}, unix.Mount("tmpfs", req.StagingTargetPath, "tmpfs", 0, "")
+	dir := filepath.Join(req.StagingTargetPath, d.below)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return nil, err
+	}
+	return &csi.NodeStageVolumeResponse{}, unix.Mount("tmpfs", dir, "tmpfs", 0, "")
 }
 
 func (d *fakeDriver) NodeUnstageVolume(_ context.Context, req *csi.NodeUnstageVolumeRequest) (*csi.NodeUnstageVolumeResponse, error) {
-	return &csi.NodeUnstageVolumeResponse{}, unix.Unmount(req.StagingTargetPath, 0)
+	d.unstaged++
+	if d.unstageErr != nil {
+		return nil, d.unstageErr
+	}
+	return &csi.NodeUnstageVolumeResponse{}, unix.Unmount(filepath.Join(req.StagingTargetPath, d.below), 0)
 }
 
 func (d *fakeDriver) NodePublishVolume(_ context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
@@ -245,7 +257,7 @@ func (d *fakeDriver) NodePublishVolume(_ context.Context, req *csi.NodePublishVo
 	if err := os.MkdirAll(req.TargetPath, 0o750); err != nil {
 		return nil, err
 	}
-	return &csi.NodePublishVolumeResponse{}, unix.Mount(req.StagingTargetPath, req.TargetPath, "", unix.MS_BIND, "")
+	return &csi.NodePublishVolumeResponse{}, unix.Mount(filepath.Join(req.StagingTargetPath, d.below), req.TargetPath, "", unix.MS_BIND, "")
 }
 
 func (d *fakeDriver) NodeUnpublishVolume(_ context.Context, req *csi.NodeUnpublishVolumeRequest) (*csi.NodeUnpublishVolumeResponse, error) {
@@ -368,6 +380,40 @@ func TestRemount(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(p, "x"), nil, 0o644); err != nil {
 			t.Errorf("write underneath %s after the pod stopped: %v", p, err)
 		}
+	}
+}
+
+// A volume staged below the staging directory is live for other pods, so it is
+// published from as it is.
+func TestRemountStagedBelow(t *testing.T) {
+	r := newRemountTest(t, GuardAlways)
+	r.d.below = "h"
+	mountTmpfs(t, filepath.Join(r.staging, "h"))
+
+	if _, err := r.h.remount(context.Background(), r.pod, r.v); err != nil {
+		t.Fatal(err)
+	}
+	if r.d.unstaged != 0 {
+		t.Errorf("live staging unstaged %d times", r.d.unstaged)
+	}
+	if !mustStat(t, r.v.target) {
+		t.Error("target not mounted after remount")
+	}
+}
+
+// A dead mount below the staging directory that the driver cannot unstage is
+// detached before the volume is staged again.
+func TestRemountRestagesBelow(t *testing.T) {
+	r := newRemountTest(t, GuardAlways)
+	r.d.below, r.d.unstageErr = "h", errors.New("driver broke")
+	sub := filepath.Join(r.staging, "h")
+	mountFUSE(t, sub)()
+
+	if _, err := r.h.remount(context.Background(), r.pod, r.v); err != nil {
+		t.Fatal(err)
+	}
+	if !mustStat(t, sub) || !mustStat(t, r.v.target) {
+		t.Error("staging or target not mounted after remount")
 	}
 }
 

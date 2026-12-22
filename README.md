@@ -307,7 +307,9 @@ which have no environment variables.
    VolumeAttachment and the referenced secrets, following the CSI volume plugin
    of kubelet. Then `NodeUnstageVolume` and `NodeStageVolume` if the staging
    mount is dead, `NodeUnpublishVolume`, a lazy unmount of whatever is left on
-   the target, and `NodePublishVolume`.
+   the target, and `NodePublishVolume`. Some drivers mount below the staging
+   directory rather than on it, so with nothing on it the staging counts as live
+   while the mounts below it are.
 5. subPath binds still point into the dead mount, and kubelet reuses a bind that
    exists, so they are unmounted for kubelet to bind them again.
 6. Containers see volumes through their own bind of the target, made when they
