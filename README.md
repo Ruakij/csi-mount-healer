@@ -190,6 +190,7 @@ driver that takes longer, raise `-strikes` or `-interval`.
 | The driver is reached but the remount fails | healed again at the next check; the pod is deleted if a controller recreates it at the `-remount-attempts` heal in a row | `DeadMount`, `RemountFailed`, then `DeletingPod` or `NotHealed` |
 | The same, with `-remount-attempts=0` | healed again at every following check | `DeadMount`, `RemountFailed` |
 | `-check-containers` finds the copy of a healthy volume dead in a container | no remount; `live` swaps the current mount into that container only, else it is restarted or the pod deleted as above | `DeadMount`, `Remounted`, or as above |
+| The pod finished (`Succeeded` or `Failed`) and is not terminating | nothing, its dead mounts are left alone | none |
 | The pod has no controller and no other tier heals it | nothing | `DeadMount`, `NotHealed` |
 | The pod is stuck terminating on a dead mount 30s past its grace period | force deleted, unless `-force-delete=false` | `DeadMount`, `DeletingPod` or `NotHealed` |
 | `-tiers=` is empty | nothing; repeats every `-strikes` checks while the mount stays dead | `DeadMount`, `NotHealed` |

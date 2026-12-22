@@ -535,6 +535,11 @@ func (h *Healer) scan(ctx context.Context) (recheck bool) {
 			// A pod that is gone leaves this for kubelet to clean up.
 			continue
 		}
+		if !active(pod) && pod.DeletionTimestamp == nil {
+			// Nothing of a finished pod uses its mounts. One that is terminating as
+			// well needs its dead mount healed, so the unmount can complete.
+			continue
+		}
 		seen[v.target] = true
 		mounted, err := h.prober.probe(v.target)
 		reason := deadReason(pod, mounted, err)

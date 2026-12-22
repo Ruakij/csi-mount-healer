@@ -277,6 +277,41 @@ func TestForceDeleteAfterGracePeriod(t *testing.T) {
 	}
 }
 
+// The dead mount of a finished pod is left alone, unless the pod is terminating.
+func TestScanFinishedPods(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		phase          corev1.PodPhase
+		terminating    bool
+		remounts, dels int
+	}{
+		{name: "running", phase: corev1.PodRunning, remounts: 1, dels: 1},
+		{name: "succeeded", phase: corev1.PodSucceeded},
+		{name: "failed", phase: corev1.PodFailed},
+		{name: "succeeded and terminating", phase: corev1.PodSucceeded, terminating: true, dels: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pod := ownedPod()
+			pod.Status.Phase = tt.phase
+			if tt.terminating {
+				end := metav1.NewTime(time.Now().Add(-time.Minute))
+				pod.DeletionTimestamp = &end
+			}
+			h, client, _ := deadHealer(t, pod, Config{ForceDelete: true, RemountAttempts: 1})
+			h.scan(context.Background())
+			if got := int(h.metrics.remountFailed.Load()); got != tt.remounts {
+				t.Errorf("remounts = %d, want %d", got, tt.remounts)
+			}
+			if got := len(podDeletes(client)); got != tt.dels {
+				t.Errorf("deletes = %d, want %d", got, tt.dels)
+			}
+			if tt.remounts+tt.dels == 0 && len(h.strikes)+len(h.failed) != 0 {
+				t.Errorf("strikes %v and failed remounts %v kept", h.strikes, h.failed)
+			}
+		})
+	}
+}
+
 func TestEveryRechecks(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
