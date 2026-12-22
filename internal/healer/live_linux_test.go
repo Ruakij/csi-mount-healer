@@ -4,6 +4,7 @@ package healer
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,9 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"google.golang.org/grpc"
+	corev1 "k8s.io/api/core/v1"
+	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
 )
 
 const childEnv = "HEALER_TEST_CHILD"
@@ -180,6 +184,42 @@ func startChild(t *testing.T, path string) (*exec.Cmd, func(string) string) {
 		t.Fatalf("child: %q", got)
 	}
 	return cmd, ask
+}
+
+// statusRuntime reports a container with the main process pid and mounts.
+type statusRuntime struct {
+	runtimeapi.RuntimeServiceClient
+	pid    int
+	mounts []*runtimeapi.Mount
+}
+
+func (r statusRuntime) ContainerStatus(context.Context, *runtimeapi.ContainerStatusRequest, ...grpc.CallOption) (*runtimeapi.ContainerStatusResponse, error) {
+	return &runtimeapi.ContainerStatusResponse{
+		Status: &runtimeapi.ContainerStatus{Mounts: r.mounts},
+		Info:   map[string]string{"info": fmt.Sprintf(`{"pid":%d}`, r.pid)},
+	}, nil
+}
+
+// A volume the runtime bound read-only stays so, though its volumeMount does not
+// say readOnly, as with a claim that does.
+func TestSwapContainerKeepsReadOnly(t *testing.T) {
+	root := t.TempDir()
+	path, node := filepath.Join(root, "container"), filepath.Join(root, "node")
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mountTmpfs(t, node)
+	cmd, ask := startChild(t, path)
+
+	h := &Healer{prober: newProber(5 * time.Second)}
+	rt := statusRuntime{pid: cmd.Process.Pid, mounts: []*runtimeapi.Mount{{ContainerPath: path, HostPath: node, Readonly: true}}}
+	c := corev1.Container{Name: "app", VolumeMounts: []corev1.VolumeMount{{Name: "data", MountPath: path}}}
+	if _, err := h.swapContainer(context.Background(), rt, "id", c, map[string]string{"data": node}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ask("touch"); !strings.Contains(got, "read-only") {
+		t.Errorf("write to the read-only volume after the swap: %s", got)
+	}
 }
 
 func TestStatInRoot(t *testing.T) {

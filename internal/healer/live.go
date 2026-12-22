@@ -101,8 +101,14 @@ func (h *Healer) swapContainer(ctx context.Context, rt runtimeapi.RuntimeService
 	if s.pid, err = statusPid(resp); err != nil {
 		return nil, err
 	}
+	sources := mountSources(resp.GetStatus().GetMounts())
+	for i := range mounts {
+		// kubelet also binds a volume read-only when its source says so, as a claim
+		// with readOnly does, which only the runtime tells.
+		mounts[i].readOnly = mounts[i].readOnly || sources[mounts[i].path].readOnly
+	}
 	// With hostPID, pid 1 is the init of the node.
-	s.ns, s.dead, err = swapMounts(s.pid, mounts, mountSources(resp.GetStatus().GetMounts()), "/proc/1/ns/mnt")
+	s.ns, s.dead, err = swapMounts(s.pid, mounts, sources, "/proc/1/ns/mnt")
 	if err == nil {
 		// A probe still hung on the old mount says nothing about the new one.
 		for _, m := range mounts {

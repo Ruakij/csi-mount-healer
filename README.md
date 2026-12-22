@@ -312,9 +312,9 @@ which have no environment variables.
 6. Containers see volumes through their own bind of the target, made when they
    started. The live tier finds the main process of each running container
    through the verbose CRI container status, clones the new mount (or its
-   subPath) with `open_tree`, read-only if the volumeMount is, and enters the
-   mount namespace of the container with `setns` on a thread of its own, which
-   is discarded afterwards. There it lazily unmounts the dead mount and moves
+   subPath) with `open_tree`, read-only if the volumeMount is or the runtime
+   bound the dead one read-only, and enters the mount namespace of the container
+   with `setns` on a thread of its own, which is discarded afterwards. There it lazily unmounts the dead mount and moves
    the clone in with `move_mount`. Mounts right below the dead one, such as an
    emptyDir or a subPath file inside the volume, are made again on the new
    mount from their source on the node, as the CRI container status reports
