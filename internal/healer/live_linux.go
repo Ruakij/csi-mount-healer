@@ -370,7 +370,9 @@ func readMountinfo(proc string) ([]mountInfo, error) {
 func parseMountinfo(b []byte) ([]mountInfo, error) {
 	var infos []mountInfo
 	for line := range strings.Lines(string(b)) {
-		f := strings.Fields(line)
+		// Not Fields: the kernel leaves other white space, as a non-breaking space,
+		// unescaped in paths.
+		f := strings.Split(strings.TrimSuffix(line, "\n"), " ")
 		if len(f) < 5 {
 			continue
 		}

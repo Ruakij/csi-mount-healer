@@ -604,6 +604,19 @@ func TestHealContainerDetachesSubpaths(t *testing.T) {
 	}
 }
 
+// The kernel escapes only some white space in the mount table.
+func TestMountPointsNonBreakingSpace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a\u00a0b")
+	mountTmpfs(t, path)
+	points, err := mountPoints()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !points[path] {
+		t.Errorf("mount point %q not listed", path)
+	}
+}
+
 func TestStagingBinds(t *testing.T) {
 	root := t.TempDir()
 	staging := stagingPath(root, "d", "h")
