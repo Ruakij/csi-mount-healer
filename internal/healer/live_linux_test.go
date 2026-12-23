@@ -246,6 +246,36 @@ func TestSwapContainerLookupHangs(t *testing.T) {
 	}
 }
 
+// The container controls the names on the way to its mountPath, so a symlink
+// there must not lead the swap to another of its mounts.
+func TestSwapRefusesRedirectedPath(t *testing.T) {
+	root := t.TempDir()
+	node, decoy := filepath.Join(root, "node"), filepath.Join(root, "decoy")
+	vol := filepath.Join(root, "vol")
+	path := filepath.Join(vol, "data")
+	mountTmpfs(t, node)
+	mountTmpfs(t, decoy)
+	for _, err := range []error{os.WriteFile(filepath.Join(decoy, "kept"), nil, 0o644), os.MkdirAll(path, 0o755)} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd, _ := startChild(t, path)
+	// The volume moves with its parent, and a symlink takes its place.
+	for _, err := range []error{os.Rename(vol, filepath.Join(root, "moved")), os.Mkdir(vol, 0o755), os.Symlink(decoy, path)} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, _, err := swapMounts(newProber(time.Minute), cmd.Process.Pid, []liveMount{{target: node, path: path}}, nil, ""); err == nil {
+		t.Error("swapped through the symlink")
+	}
+	if _, err := os.Stat(fmt.Sprintf("/proc/%d/root%s/kept", cmd.Process.Pid, decoy)); err != nil {
+		t.Errorf("the mount the symlink leads to changed: %v", err)
+	}
+}
+
 func TestStatInRoot(t *testing.T) {
 	root := t.TempDir()
 	jail := filepath.Join(root, "jail")

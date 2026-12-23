@@ -37,6 +37,9 @@ func swapMounts(p *prober, pid int, mounts []liveMount, sources map[string]liveM
 		return 0, nil, err
 	}
 	// Mount points relative to the root of pid, which is the root of its namespace.
+	// A mountPath is looked up among them as it is written, so one through a
+	// symlink fails the swap: the container controls the links, and could lead
+	// the swap to another of its mounts.
 	infos, err := readMountinfo(fmt.Sprintf("/proc/%d", pid))
 	if err != nil {
 		return 0, nil, err
