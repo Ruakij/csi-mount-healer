@@ -158,13 +158,9 @@ func swapMounts(p *prober, pid int, mounts []liveMount, sources map[string]liveM
 		}
 
 		for i, m := range mounts {
-			err := unix.Unmount(m.path, unix.MNT_DETACH|unix.UMOUNT_NOFOLLOW)
 			// A path below an earlier swap was detached with it.
-			if err != nil && (!errors.Is(err, unix.EINVAL) || !below(mounts[:i], m.path)) {
-				return fmt.Errorf("detaching %s: %w", m.path, err)
-			}
-			if err := unix.MoveMount(clones[i], "", unix.AT_FDCWD, m.path, unix.MOVE_MOUNT_F_EMPTY_PATH); err != nil {
-				return fmt.Errorf("mounting at %s: %w", m.path, err)
+			if err := replaceAt(m.path, ids[i], below(mounts[:i], m.path), clones[i]); err != nil {
+				return err
 			}
 			for _, c := range carry[i] {
 				if err := unix.MoveMount(c.clone, "", c.at, "", unix.MOVE_MOUNT_F_EMPTY_PATH|unix.MOVE_MOUNT_T_EMPTY_PATH); err != nil {
@@ -174,6 +170,44 @@ func swapMounts(p *prober, pid int, mounts []liveMount, sources map[string]liveM
 		}
 		return nil
 	})
+}
+
+// replaceAt detaches the mount id at path, unless detached already, and moves
+// clone there. The container can rename the directories on the way at any time,
+// so both happen relative to the parent, opened without following a symlink.
+// A container with mount privileges, or a volume with mount propagation, can
+// still place another mount at path in between, which affects only its own mounts.
+// The calling thread changes its working directory.
+func replaceAt(path string, id uint64, detached bool, clone int) error {
+	dir, err := unix.Openat2(unix.AT_FDCWD, filepath.Dir(path), &unix.OpenHow{
+		Flags: unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_NO_SYMLINKS,
+	})
+	if err != nil {
+		return fmt.Errorf("opening the parent of %s: %w", path, err)
+	}
+	defer unix.Close(dir)
+	name := filepath.Base(path)
+	if !detached {
+		var st unix.Statx_t
+		if err := unix.Statx(dir, name, unix.AT_SYMLINK_NOFOLLOW|unix.AT_STATX_DONT_SYNC, unix.STATX_MNT_ID, &st); err != nil {
+			return fmt.Errorf("looking up %s: %w", path, err)
+		}
+		if st.Mnt_id != id {
+			return fmt.Errorf("the mount at %s changed during the swap", path)
+		}
+		// The container cannot rename or remove a mount point of its namespace, so
+		// name still is that mount.
+		if err := unix.Fchdir(dir); err != nil {
+			return err
+		}
+		if err := unix.Unmount(name, unix.MNT_DETACH|unix.UMOUNT_NOFOLLOW); err != nil {
+			return fmt.Errorf("detaching %s: %w", path, err)
+		}
+	}
+	if err := unix.MoveMount(clone, "", dir, name, unix.MOVE_MOUNT_F_EMPTY_PATH); err != nil {
+		return fmt.Errorf("mounting at %s: %w", path, err)
+	}
+	return nil
 }
 
 // inMountNS runs f on a thread of its own in the mount namespace at path, whose

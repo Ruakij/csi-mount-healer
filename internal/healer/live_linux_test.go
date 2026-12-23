@@ -12,7 +12,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -273,6 +276,69 @@ func TestSwapRefusesRedirectedPath(t *testing.T) {
 	}
 	if _, err := os.Stat(fmt.Sprintf("/proc/%d/root%s/kept", cmd.Process.Pid, decoy)); err != nil {
 		t.Errorf("the mount the symlink leads to changed: %v", err)
+	}
+}
+
+// A container that keeps replacing the parent of its mountPath with a symlink
+// while the healer swaps does not lead the swap to another mount, and no swap
+// leaves the mountPath without a mount.
+func TestSwapRaceLeavesOtherMounts(t *testing.T) {
+	root := t.TempDir()
+	node, decoy := filepath.Join(root, "node"), filepath.Join(root, "decoy", "data")
+	vol, moved := filepath.Join(root, "vol"), filepath.Join(root, "moved")
+	path := filepath.Join(vol, "data")
+	mountTmpfs(t, node)
+	mountTmpfs(t, decoy)
+	for _, err := range []error{os.WriteFile(filepath.Join(decoy, "kept"), nil, 0o644), os.MkdirAll(path, 0o755)} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd, _ := startChild(t, path)
+
+	var stop atomic.Bool
+	// Held while the symlink stands in for vol.
+	var replaced sync.Mutex
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// The pauses let swaps find both the directory and the symlink.
+		const pause = 300 * time.Microsecond
+		for !stop.Load() {
+			replaced.Lock()
+			_ = os.Rename(vol, moved)
+			_ = os.Symlink(filepath.Dir(decoy), vol)
+			time.Sleep(pause)
+			_ = os.Remove(vol)
+			_ = os.Rename(moved, vol)
+			replaced.Unlock()
+			time.Sleep(pause)
+		}
+	}()
+	defer func() { stop.Store(true); <-done }()
+
+	swapped := 0
+	for i := range 2000 {
+		_, _, serr := swapMounts(newProber(time.Minute), cmd.Process.Pid, []liveMount{{target: node, path: path}}, nil, "")
+		if serr == nil {
+			swapped++
+		} else {
+			replaced.Lock()
+			infos, err := readMountinfo(fmt.Sprintf("/proc/%d", cmd.Process.Pid))
+			replaced.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(infos, func(mi mountInfo) bool { return mi.point == path }) {
+				t.Fatalf("attempt %d left nothing mounted at the mountPath: %v", i, serr)
+			}
+		}
+		if _, err := os.Stat(fmt.Sprintf("/proc/%d/root%s/kept", cmd.Process.Pid, decoy)); err != nil {
+			t.Fatalf("attempt %d changed the other mount: %v", i, err)
+		}
+	}
+	if swapped == 0 {
+		t.Error("no swap succeeded")
 	}
 }
 

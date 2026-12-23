@@ -323,17 +323,23 @@ which have no environment variables.
    through the verbose CRI container status, clones the new mount (or its
    subPath) with `open_tree`, read-only if the volumeMount is or the runtime
    bound the dead one read-only, and enters the mount namespace of the container
-   with `setns` on a thread of its own, which is discarded afterwards. There it lazily unmounts the dead mount and moves
-   the clone in with `move_mount`. Mounts right below the dead one, such as an
-   emptyDir or a subPath file inside the volume, are made again on the new
-   mount from their source on the node, as the CRI container status reports
-   it: a recursive `open_tree` clone of the host path, made in the mount
-   namespace of the node (that of pid 1) on another discarded thread, and moved
-   onto the new mount after it. A lookup through the dead mount would detach
-   them, so their paths in the container are never touched. A mount below that
-   the runtime does not know, made by the app or by propagation, or a mount
-   point missing in the new mount fails the swap before any change, and the
-   container goes to the next tier.
+   with `setns` on a thread of its own, which is discarded afterwards. There it
+   opens the parent directory of the mountPath without following a symlink, and
+   relative to it lazily unmounts the dead mount, if that is still the one found
+   there, and moves the clone in with `move_mount`. A container that renames or
+   symlinks the path meanwhile thus fails the swap rather than leading it to
+   another of its mounts. A container with mount privileges, or a volume with
+   mount propagation, can still place another mount at the path at that moment,
+   which affects only its own mounts. Mounts right below the dead one, such as
+   an emptyDir or a subPath file inside the volume, are made again on the new
+   mount from their source on the node, as the CRI container status reports it:
+   a recursive `open_tree` clone of the host path, made in the mount namespace
+   of the node (that of pid 1) on another discarded thread, and moved onto the
+   new mount after it. A lookup through the dead mount would detach them, so
+   their paths in the container are never touched. A mount below that the
+   runtime does not know, made by the app or by propagation, or a mount point
+   missing in the new mount fails the swap before any change, and the container
+   goes to the next tier.
 7. Handles on the dead mount (open files, working or root directories, mapped
    files) are counted across every process in the mount namespace of the
    container: `mnt_id` in `/proc/<pid>/fdinfo`, which never touches the file,
