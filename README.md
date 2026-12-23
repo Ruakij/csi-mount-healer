@@ -232,7 +232,13 @@ Known gaps:
   mounted on it; the driver cannot update the contents then. Such drivers need
   `-guard=off`, or a selector that leaves them out.
 
-Every guard is released when the healer shuts down.
+The healer releases the guards when it shuts down. It starts no further remount
+then, and gives one under way 20s to finish. With `-check-containers=false` it
+cuts that one short instead, so the next run mounts the volume and finds its
+containers. A target that a failed remount left with nothing mounted is the
+exception: it stays guarded, so nothing is written to the node disk underneath.
+The next run keeps that guard while the pod runs. Without a next run,
+`chattr -i` removes it.
 
 ## Metrics
 
@@ -254,7 +260,7 @@ the pods when `config.metrics-addr` is set; any pod scrape config (annotations,
 | `-kubelet-root` | `KUBELET_ROOT` | `/var/lib/kubelet` | kubelet directory, mounted at the same path as on the node |
 | `-interval` | `INTERVAL` | `1m` | time between two checks of every mount |
 | `-strikes` | `STRIKES` | `3` | failed checks in a row before a mount is healed |
-| `-stat-timeout` | `STAT_TIMEOUT` | `30s` | how long a `stat` may take before the mount counts as hung, and how long each lookup of the live swap may take. It must exceed the longest stall of the backend: too low a value remounts working volumes and restarts containers |
+| `-stat-timeout` | `STAT_TIMEOUT` | `30s` | how long a `stat` may take before the mount counts as hung, and how long each lookup of the live swap may take. It must exceed the longest stall of the backend: too low a value remounts working volumes and restarts containers. The `terminationGracePeriodSeconds` of the chart must be at least 20s plus this timeout |
 | `-tiers` | `TIERS` | `live,restart,delete` | [heal tiers](#heal-tiers) to use; empty only reports |
 | `-live-timeout` | `LIVE_TIMEOUT` | `1m` | how long a swapped container may hold the dead mount before it is escalated; `0` disables that |
 | `-remount-attempts` | `REMOUNT_ATTEMPTS` | `3` | heals in a row that may fail on a reachable driver before the volume is [escalated](#heal-tiers); `0` never escalates |

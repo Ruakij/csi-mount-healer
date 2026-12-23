@@ -115,7 +115,14 @@ type Healer struct {
 	// again, which stay guarded until a remount succeeds or the pod stops. Guarded
 	// by mu.
 	unmounted map[string]bool
+	// remountGrace is how long a remount under way at shutdown has to finish.
+	remountGrace time.Duration
 }
+
+// remountGrace leaves a remount under way at shutdown the time to finish, and
+// the check of its new mount the default -stat-timeout, within the default 60s
+// grace period of the chart.
+const remountGrace = 20 * time.Second
 
 func New(cfg Config) (*Healer, error) {
 	switch cfg.Guard {
@@ -141,7 +148,7 @@ func New(cfg Config) (*Healer, error) {
 	h := &Healer{
 		cfg: cfg, prober: newProber(cfg.StatTimeout), strikes: map[string]strike{}, failed: map[types.UID]int{},
 		pids: map[string]int{}, volumeNames: map[string]string{}, unmounted: map[string]bool{},
-		changeGuard: changeImmutable, mountPoints: mountPoints,
+		changeGuard: changeImmutable, mountPoints: mountPoints, remountGrace: remountGrace,
 	}
 	h.readySandboxes = h.listReadySandboxes
 	h.stale = func(s *swap) (int, []string, error) { return staleHandles(s.pid, s.ns, s.dead, cfg.StatTimeout) }
@@ -216,6 +223,10 @@ func (h *Healer) Run(ctx context.Context) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, v := range h.volumes("*") {
+		if h.unmounted[v.target] && h.cfg.Guard != GuardOff {
+			klog.Warningf("leaving the guard on %s: nothing is mounted on it since a remount failed", v.target)
+			continue
+		}
 		if err := h.setGuard(v.target, false); err != nil {
 			klog.Warningf("releasing guard on %s: %v", v.target, err)
 		}
@@ -703,6 +714,11 @@ func (h *Healer) heal(ctx context.Context, pod *corev1.Pod, d *podDue) bool {
 			remounted = true
 			var podVolumes map[string]string
 			podVolumes, remountErr = h.remountAll(ctx, pod, d.dead)
+			// Shutdown leaves the rest of the heal to the next run.
+			if ctx.Err() != nil {
+				healed = false
+				return nil //nolint:nilerr // Shutdown is no failure of the tier.
+			}
 			if remountErr != nil {
 				retry, remountErr = h.remountFailed(pod, remountErr)
 			}

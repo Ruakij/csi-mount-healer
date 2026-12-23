@@ -23,7 +23,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
@@ -223,6 +226,13 @@ type fakeDriver struct {
 	below      string
 	unstaged   int
 	unstageErr error
+	// unpublishing runs as an unpublish begins.
+	unpublishing func()
+	// publishHangs makes a publish wait until the caller gives up.
+	publishHangs bool
+	// publishing runs as a publish begins, which then gives the caller time to
+	// give up on it.
+	publishing func()
 }
 
 func (d *fakeDriver) GetInfo(context.Context, *registerapi.InfoRequest) (*registerapi.PluginInfo, error) {
@@ -251,8 +261,20 @@ func (d *fakeDriver) NodeUnstageVolume(_ context.Context, req *csi.NodeUnstageVo
 	return &csi.NodeUnstageVolumeResponse{}, unix.Unmount(filepath.Join(req.StagingTargetPath, d.below), 0)
 }
 
-func (d *fakeDriver) NodePublishVolume(_ context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
+func (d *fakeDriver) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
 	d.published = req
+	if d.publishing != nil {
+		d.publishing()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	if d.publishHangs {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	if d.publishErr != nil {
 		return nil, d.publishErr
 	}
@@ -263,6 +285,9 @@ func (d *fakeDriver) NodePublishVolume(_ context.Context, req *csi.NodePublishVo
 }
 
 func (d *fakeDriver) NodeUnpublishVolume(_ context.Context, req *csi.NodeUnpublishVolumeRequest) (*csi.NodeUnpublishVolumeResponse, error) {
+	if d.unpublishing != nil {
+		d.unpublishing()
+	}
 	_ = unix.Unmount(req.TargetPath, 0)
 	return &csi.NodeUnpublishVolumeResponse{}, os.Remove(req.TargetPath)
 }
@@ -685,4 +710,153 @@ func TestWatchMounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect("unmount")
+}
+
+// newShutdownTest is a remountTest set up for Run: a running pod whose publish
+// path holds a dead FUSE mount, with a map in place of the immutable flags.
+func newShutdownTest(t *testing.T) (*remountTest, map[string]bool) {
+	r := newRemountTest(t, GuardAlways)
+	mountTmpfs(t, r.staging)
+	mountFUSE(t, r.v.target)()
+	r.pod.Status, r.pod.Spec.NodeName = runningPod().Status, "n"
+	r.pod.Spec.Containers = []corev1.Container{{Name: "app", VolumeMounts: []corev1.VolumeMount{{Name: "data", MountPath: "/data"}}}}
+	if _, err := r.h.cfg.KubeClient.CoreV1().Pods(r.pod.Namespace).Create(context.Background(), r.pod, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	r.h.cfg.GuardStage, r.h.cfg.Interval = false, 100*time.Millisecond
+	if err := r.h.cfg.Tiers.Set("restart"); err != nil {
+		t.Fatal(err)
+	}
+	guarded := map[string]bool{}
+	stubNode(r.h, r.pod.UID, guarded)
+	return r, guarded
+}
+
+func stubNode(h *Healer, uid types.UID, guarded map[string]bool) {
+	h.readySandboxes = func(context.Context) (map[types.UID]bool, error) { return map[types.UID]bool{uid: true}, nil }
+	h.changeGuard = func(path string, on bool) (bool, error) {
+		changed := guarded[path] != on
+		guarded[path] = on
+		return changed, nil
+	}
+}
+
+// runUntilDone runs h until ctx is done, and fails if Run does not return.
+func runUntilDone(t *testing.T, h *Healer, ctx context.Context) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- h.Run(ctx) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("Run did not return")
+	}
+}
+
+// A remount under way at shutdown finishes within its grace time. One that does
+// not leaves its target guarded, though the shutdown releases every guard.
+func TestShutdownDuringRemount(t *testing.T) {
+	for _, hangs := range []bool{false, true} {
+		t.Run(fmt.Sprintf("publish hangs %v", hangs), func(t *testing.T) {
+			r, guarded := newShutdownTest(t)
+			r.h.cfg.CheckContainers = true
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			r.d.unpublishing, r.d.publishHangs = cancel, hangs
+			if hangs {
+				r.h.remountGrace = 100 * time.Millisecond
+			}
+
+			runUntilDone(t, r.h, ctx)
+			if mounted, err := stat(r.v.target); mounted == hangs {
+				t.Errorf("target mounted = %v, err %v", mounted, err)
+			}
+			if guarded[r.v.target] != hangs {
+				t.Errorf("target guarded = %v after the shutdown", guarded[r.v.target])
+			}
+		})
+	}
+}
+
+// A target that a remount tore down and could not mount again keeps its guard at
+// shutdown, also when the remount failed well before it.
+func TestShutdownKeepsGuardAfterFailedRemount(t *testing.T) {
+	r, guarded := newShutdownTest(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// One attempt, so none is under way at the signal.
+	r.h.cfg.RemountAttempts = 1
+	r.d.publishErr = errors.New("broken")
+	r.d.publishing = func() { time.AfterFunc(time.Second, cancel) }
+
+	runUntilDone(t, r.h, ctx)
+	if mustStat(t, r.v.target) || !guarded[r.v.target] {
+		t.Errorf("target mounted = %v, guarded = %v", mustStat(t, r.v.target), guarded[r.v.target])
+	}
+}
+
+// Without the container checks, the next run finds the containers left on a dead
+// mount only while the publish path is dead or empty, so shutdown cuts a remount
+// short.
+func TestShutdownDuringRemountWithoutContainerChecks(t *testing.T) {
+	r, guarded := newShutdownTest(t)
+	cri := &fakeCRI{}
+	cri.containers = []*runtimeapi.Container{cri.container("app-1", string(r.pod.UID), "app")}
+	r.h.cfg.CRIEndpoint = serveCRI(t, cri)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r.d.publishing = cancel
+
+	runUntilDone(t, r.h, ctx)
+	if mustStat(t, r.v.target) || !guarded[r.v.target] || len(cri.stopped) != 0 {
+		t.Fatalf("target mounted = %v, guarded = %v, stopped %v", mustStat(t, r.v.target), guarded[r.v.target], cri.stopped)
+	}
+
+	next, err := New(r.h.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stubNode(next, r.pod.UID, guarded)
+	r.d.publishing = nil
+	ctx, cancel = context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	stopped := func() []string {
+		cri.mu.Lock()
+		defer cri.mu.Unlock()
+		return slices.Clone(cri.stopped)
+	}
+	go func() {
+		for len(stopped()) == 0 && ctx.Err() == nil {
+			time.Sleep(100 * time.Millisecond)
+		}
+		cancel()
+	}()
+
+	runUntilDone(t, next, ctx)
+	if want := []string{"app-1"}; !slices.Equal(stopped(), want) {
+		t.Errorf("stopped containers %v after the next run, want %v", stopped(), want)
+	}
+}
+
+// A shutdown that begins before a remount touches anything stops it there.
+func TestNoRemountAfterShutdown(t *testing.T) {
+	r := newRemountTest(t, GuardAlways)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// Shutdown begins while the remount looks up what it needs.
+	r.h.cfg.KubeClient.(*fake.Clientset).PrependReactor("get", "csidrivers", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		cancel()
+		return false, nil, nil
+	})
+	r.d.unpublishing = func() { t.Error("unpublished") }
+	r.h.changeGuard = func(path string, on bool) (bool, error) {
+		t.Errorf("guard on %s set to %v", path, on)
+		return false, nil
+	}
+	if _, err := r.h.remount(ctx, r.pod, r.v); !errors.Is(err, context.Canceled) {
+		t.Errorf("remount: %v, want it canceled", err)
+	}
 }

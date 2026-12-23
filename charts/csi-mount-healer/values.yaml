@@ -52,6 +52,11 @@ securityContext:
   privileged: true
   readOnlyRootFilesystem: true
 
+# Before the guards are released, a remount under way has 20s to finish, and a
+# stat of a hung mount takes -stat-timeout, 30s by default. At least 20s plus
+# -stat-timeout.
+terminationGracePeriodSeconds: 60
+
 resources:
   requests:
     cpu: 10m

@@ -63,6 +63,20 @@ func (h *Healer) remount(ctx context.Context, pod *corev1.Pod, v volume) (name s
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	// Shutdown starts no new remount, but one under way finishes, so the volume is
+	// not left torn down until the next run. Without CheckContainers it is cut short:
+	// the next run finds the containers left on the dead mount only while the
+	// publish path is dead or empty.
+	if h.cfg.CheckContainers {
+		shutdown := ctx
+		var abort context.CancelFunc
+		ctx, abort = context.WithCancel(context.WithoutCancel(shutdown))
+		defer abort()
+		defer context.AfterFunc(shutdown, func() { time.AfterFunc(h.remountGrace, abort) })()
+	}
 	if reqs.stage != nil {
 		if err := h.restage(ctx, node, reqs.stage); err != nil {
 			return "", fmt.Errorf("staging: %w", err)
